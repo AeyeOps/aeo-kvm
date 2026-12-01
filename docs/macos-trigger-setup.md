@@ -35,7 +35,7 @@ including the return paths from Linux and Windows back to the Mac.
 make macos      # = scripts/macos-lifecycle.sh
 ```
 
-Installs prerequisites (`bun`, `hidapi` via Homebrew), builds the
+Installs prerequisites (`bun`, `cmake` via Homebrew), builds hidapi and the
 `bun-darwin-arm64` binary, copies `aeo-kvm` + `switch-to-*` +
 `libhidapi.dylib` to `~/.local/share/aeo-kvm/` (**no sudo**), and builds
 the two `.app` wrappers. A release package's `bash install.sh` uses the same

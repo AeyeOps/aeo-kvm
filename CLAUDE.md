@@ -75,7 +75,9 @@ main-ffi.ts          CLI entry, routes to switch commands
 - Installer: scripts/install-linux.sh, scripts/install-macos.sh (Windows uses self-extracting exe)
 - macOS lifecycle (one command): scripts/macos-lifecycle.sh (`make macos`) - prereqs+build+install+enable
 - macOS install dir: ~/.local/share/aeo-kvm/ (no sudo); trigger via Logi Options+ Smart Action bound to M750 Back/Fwd -> "Switch to *.app". Keyboard root helper at /usr/local/libexec/aeo-kvm/ (installed by scripts/macos-install-kbd-helper.sh, needs admin pw once)
-- Libs (built): libs/{hidapi.dll,libhidapi-hidraw.so.0,libhidapi.dylib}
+- Libs (built): libs/{hidapi.dll,libhidapi-hidraw.so.0,libhidapi.dylib}, all from the pinned HIDAPI_TAG in build/setup.sh (macOS dylib universal, macOS 11+)
+- CI: .github/workflows/build.yml (PR/main/manual: test + build + package all five targets; tag vX.Y.Z = pyproject version: draft release)
+- Release packaging: scripts/package-release.sh (dist/ -> release/ archives + SHA256SUMS, v0.4.0 layout); third_party/hidapi/LICENSE-bsd.txt ships in every package
 - Output: dist/{linux-*,windows-x64,macos-*}/
 - Solaar config: ~/.config/solaar/rules.yaml
 - TV config: tv-keys.json (Linux/macOS: ~/.config/aeo-kvm/, Windows: same dir as exe)
@@ -90,6 +92,7 @@ main-ffi.ts          CLI entry, routes to switch commands
 ## Build Commands
 ```bash
 make build                                  # Full build (both platforms)
+./build/setup.sh --no-deploy && scripts/package-release.sh   # Release packages in release/, no deploy
 make dev ARGS="switch-to-linux --verbose"   # Test locally without building
 make clean                                  # Remove dist/
 ./build/setup.sh --linux-only               # Linux only

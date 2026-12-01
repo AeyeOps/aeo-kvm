@@ -18,7 +18,7 @@ command -v bun &>/dev/null || { echo "[ERROR] bun not on PATH; open a new shell 
 if ! command -v brew &>/dev/null; then
     echo "[ERROR] Homebrew required (https://brew.sh)"; exit 1
 fi
-brew list hidapi &>/dev/null || { echo "[prereq] brew install hidapi..."; brew install hidapi; }
+command -v cmake &>/dev/null || { echo "[prereq] brew install cmake..."; brew install cmake; }
 
 echo "[build] ./build/setup.sh --mac-only"
 ./build/setup.sh --mac-only

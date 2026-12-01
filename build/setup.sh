@@ -9,7 +9,12 @@
 #   - Linux   .so    : cmake on a Linux host, OR inside an Apple `container`
 #                      Linux VM when on macOS (needs the `container` CLI)
 #   - Windows  .dll   : downloaded from hidapi release -> any host with curl
-#   - macOS   .dylib : installed via Homebrew         -> macOS host only
+#   - macOS   .dylib : built from source with cmake    -> macOS host only
+#                      (universal arm64 + x86_64, loads on macOS 11+)
+# Every native library comes from the same pinned hidapi release (HIDAPI_TAG).
+#
+# --no-deploy skips the local deployment at the end (/opt/aeo-kvm on Linux, SSH
+# to the Windows box). CI uses it; without it the default is unchanged.
 # A platform whose native lib cannot be obtained on this host is skipped and
 # logged, unless that lib already exists in libs/.
 
@@ -19,13 +24,22 @@ HOST_OS="$(uname -s)"  # Linux | Darwin
 
 # Parse arguments (an explicit --X-only overrides host auto-detection)
 ONLY=""
+DEPLOY=1
 for arg in "$@"; do
     case $arg in
         --linux-only)   ONLY="linux" ;;
         --windows-only) ONLY="windows" ;;
         --mac-only)     ONLY="mac" ;;
+        --no-deploy)    DEPLOY=0 ;;
     esac
 done
+
+# Pinned hidapi release for every native library. The Windows DLL is that
+# release's prebuilt binary; the Linux .so and macOS .dylib build from its source.
+HIDAPI_TAG="hidapi-0.14.0"
+# hidapi 0.14.0 declares cmake_minimum_required 3.1.3; CMake 4 refuses that without
+# this policy floor (CMake 3.x ignores the setting).
+CMAKE_COMPAT="-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
@@ -56,9 +70,9 @@ build_linux_lib_in_container() {
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq
         apt-get install -y -qq pkg-config libudev-dev libusb-1.0-0-dev cmake build-essential git >/dev/null
-        git clone --depth 1 https://github.com/libusb/hidapi.git /tmp/hidapi >/dev/null 2>&1
+        git clone --depth 1 --branch '"$HIDAPI_TAG"' https://github.com/libusb/hidapi.git /tmp/hidapi >/dev/null 2>&1
         cd /tmp/hidapi && mkdir -p build && cd build
-        cmake .. -DCMAKE_BUILD_TYPE=Release >/dev/null
+        cmake .. -DCMAKE_BUILD_TYPE=Release '"$CMAKE_COMPAT"' >/dev/null
         make -j"$(nproc)" >/dev/null
         cp src/linux/libhidapi-hidraw.so.0 /out/
     ' || rc=$?
@@ -159,27 +173,37 @@ if [ "$BUILD_LINUX" = "1" ] && [ ! -f "$LIBS_DIR/libhidapi-hidraw.so.0" ]; then
         echo "  Warning: unknown package manager; ensure cmake + build tools are present"
     fi
 
-    echo "[lib] Building Linux hidapi from source..."
+    echo "[lib] Building Linux hidapi ($HIDAPI_TAG) from source..."
     mkdir -p "$BUILD_TMP"; cd "$BUILD_TMP"
-    [ -d hidapi ] || git clone --depth 1 https://github.com/libusb/hidapi.git
-    cd hidapi; mkdir -p build; cd build
-    cmake .. -DCMAKE_BUILD_TYPE=Release
+    [ -d "$HIDAPI_TAG" ] || git clone --depth 1 --branch "$HIDAPI_TAG" https://github.com/libusb/hidapi.git "$HIDAPI_TAG"
+    cd "$HIDAPI_TAG"; mkdir -p build; cd build
+    cmake .. -DCMAKE_BUILD_TYPE=Release "$CMAKE_COMPAT"
     make -j"$(nproc)"
-    cp "$BUILD_TMP/hidapi/build/src/linux/libhidapi-hidraw.so.0" "$LIBS_DIR/"
+    cp "$BUILD_TMP/$HIDAPI_TAG/build/src/linux/libhidapi-hidraw.so.0" "$LIBS_DIR/"
     echo "  Linux libhidapi-hidraw.so.0 ready"
     cd "$PROJECT_DIR"
 fi
 
-# macOS .dylib (Homebrew; macOS host only)
+# macOS .dylib: built from the pinned hidapi source as one universal library
+# (arm64 + x86_64) that loads on macOS 11 or later, shared by both macOS packages.
 if [ "$BUILD_MAC" = "1" ] && [ ! -f "$LIBS_DIR/libhidapi.dylib" ]; then
-    echo "[lib] Installing macOS hidapi via Homebrew..."
-    if ! command -v brew &>/dev/null; then
-        echo "Error: Homebrew required to obtain libhidapi.dylib (https://brew.sh)"
+    echo "[lib] Building macOS hidapi ($HIDAPI_TAG, universal, macOS 11+)..."
+    if ! command -v cmake &>/dev/null; then
+        echo "Error: cmake required to build libhidapi.dylib (brew install cmake)"
         exit 1
     fi
-    brew list hidapi &>/dev/null || brew install hidapi
-    cp "$(brew --prefix hidapi)/lib/libhidapi.dylib" "$LIBS_DIR/"
-    echo "  macOS libhidapi.dylib ready"
+    MAC_SRC="$BUILD_TMP/$HIDAPI_TAG-mac"
+    rm -rf "$MAC_SRC"
+    git clone --depth 1 --branch "$HIDAPI_TAG" https://github.com/libusb/hidapi.git "$MAC_SRC"
+    cmake -S "$MAC_SRC" -B "$MAC_SRC/build" -DCMAKE_BUILD_TYPE=Release "$CMAKE_COMPAT" \
+        -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+    cmake --build "$MAC_SRC/build" --config Release
+    cp -L "$MAC_SRC/build/src/mac/libhidapi.dylib" "$LIBS_DIR/libhidapi.dylib"
+    # aeo-kvm loads the library by path; give it a self-contained install name,
+    # then re-sign (changing the name invalidates the linker signature).
+    install_name_tool -id @rpath/libhidapi.dylib "$LIBS_DIR/libhidapi.dylib"
+    codesign --force -s - "$LIBS_DIR/libhidapi.dylib"
+    echo "  macOS libhidapi.dylib ready ($(lipo -archs "$LIBS_DIR/libhidapi.dylib"))"
 fi
 
 # Windows .dll (download; any host). Always required: it is embedded into
@@ -191,7 +215,7 @@ if [ ! -f "$LIBS_DIR/hidapi.dll" ]; then
         exit 1
     fi
     cd "$LIBS_DIR"
-    curl -sL https://github.com/libusb/hidapi/releases/download/hidapi-0.14.0/hidapi-win.zip -o hidapi-win.zip
+    curl -fsSL "https://github.com/libusb/hidapi/releases/download/$HIDAPI_TAG/hidapi-win.zip" -o hidapi-win.zip
     unzip -o -q hidapi-win.zip
     cp x64/hidapi.dll .
     rm -rf hidapi-win.zip include x64 x86
@@ -225,18 +249,19 @@ if [ "$BUILD_LINUX" = "1" ]; then
     echo "  Linux package: dist/linux-$LINUX_ARCH/"
 fi
 
-# macOS
+# macOS: both architectures from any host (Bun cross-compiles; the dylib is universal)
 if [ "$BUILD_MAC" = "1" ]; then
-    MAC_ARCH=$(uname -m)  # arm64 | x86_64
-    if [ "$HOST_OS" = "Darwin" ] && [ "$MAC_ARCH" = "x86_64" ]; then
-        MAC_TARGET="bun-darwin-x64"; MAC_ARCHN="x64"
-    else
-        MAC_TARGET="bun-darwin-arm64"; MAC_ARCHN="arm64"
-    fi
+  for MAC_ARCHN in arm64 x64; do
+    MAC_TARGET="bun-darwin-$MAC_ARCHN"
     MAC_DIST="$PROJECT_DIR/dist/macos-$MAC_ARCHN"
     echo "  Building macOS executable ($MAC_TARGET)..."
     mkdir -p "$MAC_DIST"
     bun build --compile --target=$MAC_TARGET src/main-ffi.ts --outfile "$MAC_DIST/aeo-kvm"
+    # Apple Silicon runs only signed code, and the TV refresh LaunchAgent runs this
+    # binary directly. Ad-hoc sign it on a Mac host (copies below keep the signature).
+    if [ "$HOST_OS" = "Darwin" ]; then
+        codesign --force -s - "$MAC_DIST/aeo-kvm"
+    fi
     # Prebundle arg-free per-target executables (Logi Options+ Smart Actions can
     # only launch an app with no arguments). The binary picks its target from its
     # own filename, so each copy is a ready-to-bind switch button.
@@ -250,6 +275,7 @@ if [ "$BUILD_MAC" = "1" ]; then
     chmod +x "$MAC_DIST"/*.sh "$MAC_DIST/aeo-kvm" "$MAC_DIST/switch-to-windows" "$MAC_DIST/switch-to-linux"
     (cd "$MAC_DIST" && sha256 aeo-kvm switch-to-windows switch-to-linux libhidapi.dylib > SHA256SUMS)
     echo "  macOS package: dist/macos-$MAC_ARCHN/"
+  done
 fi
 
 # Windows (single self-installing exe with embedded DLL)
@@ -266,6 +292,11 @@ echo ""
 echo "=== Build Complete (v$VERSION) ==="
 
 # --- Deploy to this host's location ---------------------------------------
+if [ "$DEPLOY" = "0" ]; then
+    echo ""
+    echo "[install] Skipped (--no-deploy). Packages are in dist/."
+    exit 0
+fi
 echo ""
 echo "[install] Local deployment..."
 
@@ -278,7 +309,8 @@ fi
 
 if [ "$BUILD_MAC" = "1" ] && [ "$HOST_OS" = "Darwin" ]; then
     echo "  macOS package built. Install (then wire buttons in Logi Options+) with:"
-    echo "    bash dist/macos-$MAC_ARCHN/install.sh   (no sudo; or run 'make macos' for the full lifecycle)"
+    HOST_MAC_ARCHN=$([ "$(uname -m)" = "x86_64" ] && echo x64 || echo arm64)
+    echo "    bash dist/macos-$HOST_MAC_ARCHN/install.sh   (no sudo; or run 'make macos' for the full lifecycle)"
 fi
 
 if [ "$BUILD_WINDOWS" = "1" ]; then

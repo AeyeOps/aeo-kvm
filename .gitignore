@@ -1,5 +1,6 @@
 # Build outputs
 dist/
+release/
 
 # Libraries (built/downloaded by setup.sh)
 libs/
