@@ -224,8 +224,8 @@ gotchas, and validation: [`docs/macos-trigger-setup.md`](docs/macos-trigger-setu
 aeo-kvm switch-to-linux     # HDMI_2 + devices to Host 2
 aeo-kvm switch-to-windows   # HDMI_3 + devices to Host 1
 aeo-kvm switch-to-macbook   # HDMI_4 + devices to Host 3
-aeo-kvm refresh-tv          # Find the TV and save its current IP (never switches)
-aeo-kvm refresh-tv --if-due # Same, only when the adaptive schedule is due (LaunchAgent)
+aeo-kvm refresh-tv          # macOS only: find the TV and save its current IP (never switches)
+aeo-kvm refresh-tv --if-due # macOS only: same, when the adaptive schedule is due (LaunchAgent)
 aeo-kvm --verbose ...       # Show HID++ communication
 ```
 

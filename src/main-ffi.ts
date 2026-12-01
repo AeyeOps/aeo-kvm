@@ -7,7 +7,7 @@
  *   aeo-kvm switch-to-linux   Switch to Linux (Host 2, HDMI_2)
  *   aeo-kvm switch-to-windows Switch to Windows (Host 1, HDMI_3)
  *   aeo-kvm switch-to-macbook Switch to MacBook (Host 3, HDMI_4)
- *   aeo-kvm refresh-tv        Find the TV and save its current IP (never switches)
+ *   aeo-kvm refresh-tv        macOS only: find the TV and save its current IP (never switches)
  *   aeo-kvm refresh-tv --if-due  Same, only when the adaptive schedule says so
  */
 
@@ -59,6 +59,9 @@ async function main(): Promise<void> {
   // The macOS LaunchAgent com.aeo.kvm.refresh-tv runs it with --if-due every 5 minutes;
   // a wake that is not due exits here, before any network traffic or logging.
   if (explicitCommand === "refresh-tv") {
+    if (process.platform !== "darwin") {
+      throw new Error("refresh-tv is macOS-only. Linux and Windows find the TV on each button press.");
+    }
     const schedule = await import("./tv-refresh-schedule");
     const ifDue = args.includes("--if-due");
     const now = new Date();
