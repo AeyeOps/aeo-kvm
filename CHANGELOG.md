@@ -2,6 +2,24 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- macOS only: `aeo-kvm refresh-tv` finds the TV and saves its current IP without
+  registering or sending a command, so it never shows a pairing prompt or
+  changes the input. The TV input still changes only on a button press.
+  Linux and Windows are unchanged: they find the TV on each button press.
+- The macOS installer loads the LaunchAgent `com.aeo.kvm.refresh-tv`. It
+  checks after each boot, then every 30-60 minutes (random) while the TV is
+  found and every 120 minutes while it is off or out of reach, so a DHCP address
+  change is usually saved before the next button press. Wakes that are not due
+  exit without network traffic.
+
+### Changed
+- The macOS log moved from `/tmp/aeo-kvm.log` to `~/Library/Logs/aeo-kvm.log`,
+  which survives restarts. The root keyboard helper writes there once it is
+  reinstalled.
+
 ## [0.4.0] - 2026-11-01
 
 ### Fixed

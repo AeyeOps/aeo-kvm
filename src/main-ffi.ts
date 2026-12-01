@@ -7,6 +7,8 @@
  *   aeo-kvm switch-to-linux   Switch to Linux (Host 2, HDMI_2)
  *   aeo-kvm switch-to-windows Switch to Windows (Host 1, HDMI_3)
  *   aeo-kvm switch-to-macbook Switch to MacBook (Host 3, HDMI_4)
+ *   aeo-kvm refresh-tv        macOS only: find the TV and save its current IP (never switches)
+ *   aeo-kvm refresh-tv --if-due  Same, only when the adaptive schedule says so
  */
 
 // Windows installer - imported early but doesn't load hidapi
@@ -50,6 +52,33 @@ async function main(): Promise<void> {
       return;
     }
     // Otherwise, no args from installed location = switch-to-linux (Options+ default)
+  }
+
+  // TV address refresh: find the TV and save its current IP. It never sends a TV
+  // command or touches HID devices; input changes happen only on a button press.
+  // The macOS LaunchAgent com.aeo.kvm.refresh-tv runs it with --if-due every 5 minutes;
+  // a wake that is not due exits here, before any network traffic or logging.
+  if (explicitCommand === "refresh-tv") {
+    if (process.platform !== "darwin") {
+      throw new Error("refresh-tv is macOS-only. Linux and Windows find the TV on each button press.");
+    }
+    const schedule = await import("./tv-refresh-schedule");
+    const ifDue = args.includes("--if-due");
+    const now = new Date();
+    if (ifDue && !schedule.isDue(schedule.readState(), now, schedule.bootTime(now))) return;
+    const { refreshTVAddress } = await import("./tv");
+    const found = await refreshTVAddress();
+    if (ifDue) {
+      const state = schedule.nextState(found, new Date(), Math.random());
+      schedule.writeState(state);
+      const { log } = await import("./hidapi-ffi");
+      const why = found
+        ? `TV found: ${schedule.FOUND_MIN_MINUTES}-${schedule.FOUND_MAX_MINUTES} min`
+        : `TV not found: ${schedule.NOT_FOUND_MINUTES} min`;
+      log(`[TV]   Next address check after ${new Date(state.nextCheckAt).toLocaleString()} (${why})`);
+    }
+    if (!found) process.exitCode = 1;
+    return;
   }
 
   // Now safe to load HID modules (DLL is in place)
@@ -139,7 +168,7 @@ async function main(): Promise<void> {
       break;
     default:
       console.log(`Unknown command: ${command}`);
-      console.log("Usage: aeo-kvm [switch-to-linux|switch-to-windows|switch-to-macbook]");
+      console.log("Usage: aeo-kvm [switch-to-linux|switch-to-windows|switch-to-macbook|refresh-tv [--if-due]]");
       process.exit(1);
   }
 }

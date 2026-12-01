@@ -20,6 +20,8 @@ including the return paths from Linux and Windows back to the Mac.
 | Mouse switch | HID++ `CHANGE_HOST` (0x1814) from the user-space `.app`, needs that app's Input Monitoring grant |
 | Keyboard switch | Root-owned helper `/usr/local/libexec/aeo-kvm/aeo-kvm-kbd` via passwordless `sudo -n` — macOS blocks non-root `hid_open` on keyboards (kIOReturnNotPrivileged) regardless of TCC grants |
 | TV input | LG WebOS WebSocket (`wss://TV:3001`) — cached IP first, then configured TCP subnet discovery or SSDP |
+| TV address refresh | LaunchAgent `com.aeo.kvm.refresh-tv` wakes `aeo-kvm refresh-tv --if-due` every 5 minutes; it checks after each boot, then every 30-60 minutes (random) while the TV is found and every 120 minutes while it is not (`~/.config/aeo-kvm/tv-refresh-schedule.json`). A check finds the TV with the same lookup and saves a changed IP. It never registers or sends a command, so it never changes the input |
+| Log | `~/Library/Logs/aeo-kvm.log` (survives restarts) |
 
 | Host    | Trigger software | Back button       | Forward button    |
 |---------|------------------|-------------------|-------------------|
@@ -48,6 +50,9 @@ On both a fresh install and an upgrade, the installer:
 3. Launches each app with `request-input-monitoring`, which calls Apple's
    `IOHIDRequestAccess` without loading the HID or TV switching modules.
 4. Opens System Settings → Privacy & Security → Input Monitoring.
+5. Writes and loads the LaunchAgent `com.aeo.kvm.refresh-tv`
+   (`~/Library/LaunchAgents/com.aeo.kvm.refresh-tv.plist`). Remove it with
+   `launchctl bootout gui/$(id -u)/com.aeo.kvm.refresh-tv`.
 
 **Enable both Switch apps in that pane.** macOS requires your approval after
 each installation; the installer handles removing the stale grants and
@@ -102,6 +107,9 @@ If DHCP later changes the address, it searches the configured subnet over TCP
 and accepts only the same TV identity before registering and saving the new IP.
 No pairing prompts or switch commands are sent during discovery. A missing
 identity requires one successful connection at the current address first.
+The refresh agent runs the same lookup after each boot and every 30-60 minutes
+while the TV is on, so a new address is usually saved before the next button
+press. A button press still recovers the address itself if it changed since.
 
 With no `discoverySubnet`, SSDP remains the discovery method. A DHCP reservation
 for the TV on the main router is also an option.
@@ -127,7 +135,10 @@ for the TV on the main router is also an option.
 - The grant gates **everything** launched by the app — including the root
   keyboard helper (TCC attributes responsibility to the launching app, even
   across `sudo`). A missing grant looks like every `hid_open` returning
-  false in `/tmp/aeo-kvm.log`.
+  false in `~/Library/Logs/aeo-kvm.log`. The root keyboard helper writes
+  to the same file once it is reinstalled with
+  `scripts/macos-install-kbd-helper.sh`; an older helper still writes to
+  `/tmp/aeo-kvm.log`.
 - The Options+ agent (`com.logi.cp-dev-mgr`) is the process that listens to
   the buttons. If buttons do nothing at all (no log entries), check it:
 
@@ -150,7 +161,7 @@ for the TV on the main router is also an option.
 ## Validation (hardware)
 
 1. Press M750 **Back** → TV moves to `HDMI_3`, K950 + M750 switch to host 1
-   (Windows). Check `/tmp/aeo-kvm.log`: both devices log
+   (Windows). Check `~/Library/Logs/aeo-kvm.log`: both devices log
    `switchHostWithRetry: SUCCESS (acknowledged)`.
 2. Press M750 **Forward** → TV to `HDMI_2`, devices to host 2 (Linux).
 3. From Linux (Solaar) and Windows (Options+), the paired button returns

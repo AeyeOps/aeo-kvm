@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
 import { connectTV } from "../src/tv-discovery";
-import { switchTV } from "../src/tv";
+import { refreshTVAddress, switchTV } from "../src/tv";
 
 const enabled = process.env.AEO_KVM_LIVE_TV === "1";
 const configFile = join(homedir(), ".config", "aeo-kvm", "tv-keys.json");
@@ -107,6 +107,44 @@ describe.skipIf(!enabled)("live TV recovery", () => {
     expect(saved.discoverySubnet).toBe(subnet);
     expect(await currentInput()).toBe(input);
   }, 120000);
+
+  test("refresh recovers a stale address without changing the input", async () => {
+    writeFileSync(configFile, JSON.stringify({ ...config, ip: staleIP, deviceUUID, discoverySubnet: subnet }));
+    expect(await refreshTVAddress()).toBe(true);
+    const saved = JSON.parse(readFileSync(configFile, "utf-8"));
+    expect(saved.ip).toBe(ip);
+    expect(saved.deviceUUID).toBe(deviceUUID);
+    expect(saved.key === config.key).toBe(true);
+    expect(saved.discoverySubnet).toBe(subnet);
+    expect(await currentInput()).toBe(input);
+  }, 120000);
+
+  test("refresh learns identity at the current address and preserves the pairing key", async () => {
+    const initial: Record<string, string> = { ...config, ip, discoverySubnet: subnet };
+    delete initial.deviceUUID;
+    writeFileSync(configFile, JSON.stringify(initial));
+    expect(await refreshTVAddress()).toBe(true);
+    const saved = JSON.parse(readFileSync(configFile, "utf-8"));
+    expect(saved.ip).toBe(ip);
+    expect(saved.deviceUUID).toBe(deviceUUID);
+    expect(saved.key === config.key).toBe(true);
+    expect(await currentInput()).toBe(input);
+  }, 30000);
+
+  test("refresh leaves a current config byte-identical", async () => {
+    const current = JSON.stringify({ ...config, ip, deviceUUID, discoverySubnet: subnet });
+    writeFileSync(configFile, current);
+    expect(await refreshTVAddress()).toBe(true);
+    expect(readFileSync(configFile, "utf-8") === current).toBe(true);
+  }, 30000);
+
+  test("refresh rejects a different TV identity without changing the config", async () => {
+    const unmatched = JSON.stringify({ ...config, ip, deviceUUID: `different-${deviceUUID}`, discoverySubnet: `${ip}/32` });
+    writeFileSync(configFile, unmatched);
+    expect(await refreshTVAddress()).toBe(false);
+    expect(readFileSync(configFile, "utf-8") === unmatched).toBe(true);
+    expect(await currentInput()).toBe(input);
+  }, 30000);
 
   test("rejects a different TV identity without changing the config or input", async () => {
     const unmatched = JSON.stringify({ ...config, ip, deviceUUID: `different-${deviceUUID}`, discoverySubnet: `${ip}/32` });
