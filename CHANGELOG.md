@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-01
 
 ### Added
 - macOS only: `aeo-kvm refresh-tv` finds the TV and saves its current IP without
@@ -14,7 +14,6 @@ All notable changes to this project will be documented in this file.
   found and every 120 minutes while it is off or out of reach, so a DHCP address
   change is usually saved before the next button press. Wakes that are not due
   exit without network traffic.
-
 - GitHub Actions (`.github/workflows/build.yml`) tests, builds, smoke-tests
   and packages all five targets on every pull request and push to `main`. A
   pushed `vX.Y.Z` tag matching `pyproject.toml` creates a draft release with
