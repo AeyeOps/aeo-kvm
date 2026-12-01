@@ -5,12 +5,21 @@
 import { dlopen, FFIType, ptr, toArrayBuffer, suffix } from "bun:ffi";
 import { existsSync, appendFileSync, mkdirSync } from "fs";
 import { join, dirname } from "path";
+import { homedir } from "os";
 
-// Logging to file for debugging
-const LOG_PATH =
-  process.platform === "win32"
-    ? join(dirname(process.execPath), "aeo-kvm.log")
-    : "/tmp/aeo-kvm.log";
+// Logging to file for debugging.
+// macOS: ~/Library/Logs survives restarts (/tmp is cleared at boot), so what ran around
+// a restart stays traceable. The root keyboard helper runs under sudo and writes to the
+// invoking user's log via SUDO_USER (macOS home folders live in /Users).
+function logPath(): string {
+  if (process.platform === "win32") return join(dirname(process.execPath), "aeo-kvm.log");
+  if (process.platform === "darwin") {
+    const sudoUser = process.getuid?.() === 0 ? process.env.SUDO_USER : undefined;
+    return join(sudoUser ? join("/Users", sudoUser) : homedir(), "Library", "Logs", "aeo-kvm.log");
+  }
+  return "/tmp/aeo-kvm.log";
+}
+const LOG_PATH = logPath();
 
 export function log(msg: string): void {
   const timestamp = new Date().toISOString();

@@ -6,26 +6,23 @@
  * Includes SSDP auto-discovery for dynamic IP detection.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
-import { join, dirname } from "path";
-import { homedir, networkInterfaces } from "os";
+import { join } from "path";
+import { networkInterfaces } from "os";
 import { createSocket, type RemoteInfo } from "dgram";
 import { log } from "./hidapi-ffi";
-import { connectTV, discoverTVInSubnet, parseDiscoverySubnet, type IPv4Subnet } from "./tv-discovery";
+import { getConfigDir } from "./config-dir";
+import {
+  connectTV,
+  discoverTVInSubnet,
+  parseDiscoverySubnet,
+  type IPv4Subnet,
+  type TVConnection,
+} from "./tv-discovery";
 
 // Helper to log to both console and file
 function tvLog(msg: string): void {
   console.log(msg);
   log(`[TV] ${msg}`);
-}
-
-// Get config directory (cross-platform)
-// Windows: same directory as executable
-// Linux: ~/.config/aeo-kvm
-function getConfigDir(): string {
-  if (process.platform === "win32") {
-    return dirname(process.execPath);
-  }
-  return join(homedir(), ".config", "aeo-kvm");
 }
 
 // Load TV config (IP and client key)
@@ -53,7 +50,9 @@ function loadTvConfig(): TvConfig | null {
   };
 }
 
-function saveTvConfig(ip: string, key: string, deviceUUID: string): void {
+// Saves the TV's address and identity, and the pairing key when one is given.
+// Other fields (discoverySubnet, an existing key) are preserved.
+function saveTvConfig(fields: { ip: string; deviceUUID: string; key?: string }): void {
   const configDir = getConfigDir();
   const configFile = join(configDir, "tv-keys.json");
 
@@ -64,9 +63,9 @@ function saveTvConfig(ip: string, key: string, deviceUUID: string): void {
     config = JSON.parse(readFileSync(configFile, "utf-8"));
   }
 
-  config.ip = ip;
-  config.key = key;
-  config.deviceUUID = deviceUUID;
+  config.ip = fields.ip;
+  config.deviceUUID = fields.deviceUUID;
+  if (fields.key !== undefined) config.key = fields.key;
   writeFileSync(configFile, JSON.stringify(config, null, 2), { mode: 0o600 });
 }
 
@@ -332,20 +331,17 @@ function createHandshake(clientKey: string) {
   };
 }
 
-export async function switchTV(hdmiInput: string): Promise<boolean> {
-  tvLog(`Setting input to ${hdmiInput}...`);
-
-  const config = loadTvConfig();
-  const clientKey = config?.clientKey || "";
-  tvLog(`  Config file: ${join(getConfigDir(), "tv-keys.json")}`);
-  tvLog(`  Cached IP: ${config?.ip || "(none)"}`);
-  tvLog(`  Client key: ${clientKey ? "loaded" : "none (will prompt for pairing)"}`);
-
+/**
+ * Find the configured TV: cached IP first, then the configured TCP subnet search
+ * (matching the saved deviceUUID), then SSDP. Sends only the WebOS "hello" identity
+ * check: no pairing key, no command. Returns an open connection, or null after logging why.
+ */
+async function findTV(config: TvConfig | null): Promise<TVConnection | null> {
   let connection = config?.ip ? await connectTV(config.ip, config.deviceUUID) : null;
   if (!connection && config?.discoverySubnet) {
     if (!config.deviceUUID) {
       tvLog("  ERROR: Routed discovery needs a saved TV identity. Set the current TV IP and connect once.");
-      return false;
+      return null;
     }
     tvLog(`  Searching ${config.discoverySubnet.cidr} for the saved TV over TCP...`);
     connection = await discoverTVInSubnet(config.discoverySubnet, config.deviceUUID);
@@ -359,8 +355,49 @@ export async function switchTV(hdmiInput: string): Promise<boolean> {
   if (!connection) {
     tvLog("  ERROR: The configured LG WebOS TV could not be reached or identified.");
     tvLog("    Check TV power and IP Control. Across a router, configure discoverySubnet and connect once at the current IP.");
-    return false;
   }
+  return connection;
+}
+
+/**
+ * Keep the saved TV address current without touching the TV: find it, save a changed
+ * IP or newly learned identity, and close. Never registers (so never shows a pairing
+ * prompt) and never sends switchInput. Input changes happen only in switchTV, on a
+ * button press. Scheduled by the macOS LaunchAgent com.aeo.kvm.refresh-tv
+ * (cadence in tv-refresh-schedule.ts).
+ */
+export async function refreshTVAddress(): Promise<boolean> {
+  const config = loadTvConfig();
+  tvLog(`Refreshing TV address (no input change). Cached IP: ${config?.ip || "(none)"}`);
+
+  const connection = await findTV(config);
+  if (!connection) return false;
+
+  const { ip, deviceUUID, socket } = connection;
+  socket.close();
+  if (ip === config?.ip && deviceUUID === config?.deviceUUID) {
+    tvLog(`  TV address unchanged: ${ip}`);
+  } else if (ip === config?.ip) {
+    saveTvConfig({ ip, deviceUUID });
+    tvLog(`  Saved TV identity at ${ip}`);
+  } else {
+    saveTvConfig({ ip, deviceUUID });
+    tvLog(`  Saved new TV address ${ip} (was ${config?.ip || "none"})`);
+  }
+  return true;
+}
+
+export async function switchTV(hdmiInput: string): Promise<boolean> {
+  tvLog(`Setting input to ${hdmiInput}...`);
+
+  const config = loadTvConfig();
+  const clientKey = config?.clientKey || "";
+  tvLog(`  Config file: ${join(getConfigDir(), "tv-keys.json")}`);
+  tvLog(`  Cached IP: ${config?.ip || "(none)"}`);
+  tvLog(`  Client key: ${clientKey ? "loaded" : "none (will prompt for pairing)"}`);
+
+  const connection = await findTV(config);
+  if (!connection) return false;
 
   const { ip, deviceUUID, socket: ws } = connection;
   tvLog(`  Identified LG WebOS TV at ${ip}`);
@@ -399,7 +436,7 @@ export async function switchTV(hdmiInput: string): Promise<boolean> {
         registered = true;
         const key = msg.payload?.["client-key"] || clientKey;
         try {
-          saveTvConfig(ip, key, deviceUUID);
+          saveTvConfig({ ip, key, deviceUUID });
         } catch (error) {
           close();
           reject(error);

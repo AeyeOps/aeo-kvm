@@ -197,6 +197,11 @@ System Settings opens to Input Monitoring: enable **Switch to Windows** and
 This setup requests permission without switching the keyboard, mouse, or TV.
 Existing TV configuration and Options+ bindings are preserved.
 
+The installer also loads the LaunchAgent `com.aeo.kvm.refresh-tv`, which keeps
+the TV's saved IP current: it checks after each boot, then every 30-60 minutes
+(random) while the TV is found and every 120 minutes while it is off or out of
+reach. It never sends the TV a command: the input changes only on a button press.
+
 Two additional steps for a new installation:
 
 1. **Keyboard root helper** (admin password once):
@@ -219,6 +224,8 @@ gotchas, and validation: [`docs/macos-trigger-setup.md`](docs/macos-trigger-setu
 aeo-kvm switch-to-linux     # HDMI_2 + devices to Host 2
 aeo-kvm switch-to-windows   # HDMI_3 + devices to Host 1
 aeo-kvm switch-to-macbook   # HDMI_4 + devices to Host 3
+aeo-kvm refresh-tv          # Find the TV and save its current IP (never switches)
+aeo-kvm refresh-tv --if-due # Same, only when the adaptive schedule is due (LaunchAgent)
 aeo-kvm --verbose ...       # Show HID++ communication
 ```
 
@@ -292,7 +299,7 @@ sudo usermod -aG plugdev $USER
 - SSDP auto-discovers TV if cached IP fails
 - Enable: Settings → Connection → Mobile Connection Management → IP Control
 - First run: accept pairing prompt on TV
-- Check logs: Linux `/tmp/aeo-kvm.log`, Windows `%LOCALAPPDATA%\aeo-kvm\aeo-kvm.log`
+- Check logs: Linux `/tmp/aeo-kvm.log`, macOS `~/Library/Logs/aeo-kvm.log`, Windows `%LOCALAPPDATA%\aeo-kvm\aeo-kvm.log`
 
 ## License
 
@@ -323,6 +330,10 @@ AEO_KVM_TEST_SUBNET=10.0.0.0/24 \
 AEO_KVM_TEST_STALE_IP=10.0.0.248 \
 bun test tests/tv-live.test.ts
 ```
+
+On macOS, stop the TV address refresh first so it cannot rewrite `tv-keys.json`
+mid-run (`launchctl bootout gui/$(id -u)/com.aeo.kvm.refresh-tv`), and rerun
+`bash install.sh` or `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.aeo.kvm.refresh-tv.plist` afterward.
 
 Supply the TV's current address, its actual subnet, and a different stale
 address. The tests learn identity, recover the stale address, and reject a
