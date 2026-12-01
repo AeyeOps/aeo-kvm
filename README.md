@@ -49,8 +49,8 @@ Result: press one button, everything switches together.
   [`container`](https://github.com/apple/container) VM (`brew install container`,
   optional; only needed to build the Linux target from a Mac)
 - First build: sudo access for Linux deps (cmake, libudev-dev, etc.) on a Linux
-  host; on macOS, `hidapi` comes via Homebrew and the Linux lib builds in the
-  container (both no sudo)
+  host; on macOS, `cmake` from Homebrew builds `hidapi` from source and the
+  Linux lib builds in the container (both no sudo)
 
 **Runtime:**
 - Linux: [Solaar](https://pwr-solaar.github.io/Solaar/) for button diversion
@@ -98,8 +98,11 @@ make clean    # Remove dist/
 The build is environment-conditional — each platform is built only when its
 native hidapi library can be produced on (or already exists for) the current
 host: Linux `.so` needs a Linux host, macOS `.dylib` needs a macOS host
-(Homebrew), Windows `.dll` downloads on any host. Restrict with
-`--linux-only` / `--windows-only` / `--mac-only`.
+(cmake), Windows `.dll` downloads on any host. Restrict with
+`--linux-only` / `--windows-only` / `--mac-only`; add `--no-deploy` to build
+without deploying. Every native library comes from one pinned hidapi release
+(`HIDAPI_TAG` in `build/setup.sh`). The macOS library is universal (arm64 +
+x86_64, macOS 11+), so a Mac build produces both `macos-arm64` and `macos-x64`.
 
 **Building all three from a Mac:** with Apple's [`container`](https://github.com/apple/container)
 installed (`brew install container`, macOS 26+ / Apple Silicon), `make build` on
@@ -137,10 +140,30 @@ dist/
     └── aeo-kvm-installer.exe   # Self-extracting, DLL embedded
 ```
 
-Build auto-deploys:
+Build auto-deploys (skip with `--no-deploy`):
 - Linux: `/opt/aeo-kvm/`
 - Windows: via SSH to `%LOCALAPPDATA%\aeo-kvm\`
 - macOS: prints the `install.sh` command (or run `make macos` for the full lifecycle)
+
+### Release builds (GitHub Actions)
+
+`.github/workflows/build.yml` runs on every pull request, push to `main` and
+manual run: `bun test`, then all five packages (linux-x64, linux-arm64,
+macos-arm64, macos-x64, windows-x64), each smoke-tested without switching, with
+macOS signatures and library architectures verified.
+
+To release: set the version in `pyproject.toml` (plus `package.json`, the README
+badge and a `CHANGELOG.md` section), merge, then push a matching tag:
+
+```bash
+git tag v0.5.0 && git push origin v0.5.0
+```
+
+The workflow builds the same packages and creates a **draft** GitHub release
+with them, `SHA256SUMS` and the changelog section as notes. Review and publish
+it. To package locally instead: `./build/setup.sh --no-deploy && scripts/package-release.sh`
+(output in `release/`). CI does not run the live TV tests, physical switching,
+or the macOS install and Input Monitoring flow.
 
 ## Installation
 
@@ -185,7 +208,7 @@ One command does the build + install (prerequisites → build → install → `.
 make macos
 ```
 
-It installs `bun` and `hidapi` (Homebrew), builds the native binary, installs to
+It installs `bun` and `cmake` (Homebrew), builds hidapi and the native binary, installs to
 `~/.local/share/aeo-kvm/` (**no sudo**), and builds the `Switch to Windows.app` /
 `Switch to Linux.app` wrappers that Logi Options+ launches. The packaged
 `bash install.sh` uses the same app and permission setup.

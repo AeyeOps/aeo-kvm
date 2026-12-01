@@ -15,7 +15,20 @@ All notable changes to this project will be documented in this file.
   change is usually saved before the next button press. Wakes that are not due
   exit without network traffic.
 
+- GitHub Actions (`.github/workflows/build.yml`) tests, builds, smoke-tests
+  and packages all five targets on every pull request and push to `main`. A
+  pushed `vX.Y.Z` tag matching `pyproject.toml` creates a draft release with
+  the packages and `SHA256SUMS`.
+- `scripts/package-release.sh` produces the release archives locally, in the
+  same layout as v0.4.0.
+- `build/setup.sh --no-deploy` builds without deploying.
+
 ### Changed
+- Every native hidapi library comes from one pinned release (0.14.0). The
+  macOS library is built from source as a universal binary that loads on
+  macOS 11 or later, replacing Homebrew's host-only copy, and every Mac build
+  produces both `macos-arm64` and `macos-x64`. `make macos` installs `cmake`
+  instead of `hidapi`.
 - The macOS log moved from `/tmp/aeo-kvm.log` to `~/Library/Logs/aeo-kvm.log`,
   which survives restarts. The root keyboard helper writes there once it is
   reinstalled.

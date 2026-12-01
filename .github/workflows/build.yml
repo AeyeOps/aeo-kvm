@@ -1,0 +1,173 @@
+# Builds, smoke-tests and packages all five targets on every pull request, push to
+# main and manual run. A pushed tag vX.Y.Z that matches pyproject.toml also creates
+# a draft GitHub release with the packages and SHA256SUMS; publish it after review.
+# Not covered here: live TV tests, physical HID switching, the macOS install and
+# Input Monitoring flow.
+name: build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BUN_VERSION: "1.3.14"
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun test
+
+  linux-x64-windows:
+    name: linux-x64 + windows-x64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Build
+        run: ./build/setup.sh --no-deploy
+      - name: Smoke test (loads hidapi, opens nothing, no switching)
+        run: |
+          out=$(dist/linux-x64/aeo-kvm probe 2>&1); echo "$out"
+          grep -q "Opening Logitech HID++ interfaces" <<<"$out"
+          ! grep -q "Failed to initialize hidapi" <<<"$out"
+      - name: Package
+        run: scripts/package-release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x64-windows
+          path: release/
+          if-no-files-found: error
+
+  linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Build
+        run: ./build/setup.sh --linux-only --no-deploy
+      - name: Smoke test (loads hidapi, opens nothing, no switching)
+        run: |
+          out=$(dist/linux-arm64/aeo-kvm probe 2>&1); echo "$out"
+          grep -q "Opening Logitech HID++ interfaces" <<<"$out"
+          ! grep -q "Failed to initialize hidapi" <<<"$out"
+      - name: Package
+        run: scripts/package-release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-arm64
+          path: release/
+          if-no-files-found: error
+
+  macos:
+    name: macos-arm64 + macos-x64
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Build (universal hidapi from source, both architectures)
+        run: ./build/setup.sh --mac-only --no-deploy
+      - name: Verify library architectures, minimum macOS and signatures
+        run: |
+          set -euo pipefail
+          lib=libs/libhidapi.dylib
+          archs=" $(lipo -archs "$lib") "
+          [[ "$archs" == *" arm64 "* && "$archs" == *" x86_64 "* ]]
+          [ "$(otool -l "$lib" | awk '/LC_BUILD_VERSION/{f=1} f && /minos/{print $2; f=0}' | sort -u)" = "11.0" ]
+          codesign -v --strict "$lib"
+          for arch in arm64 x64; do
+            want=$([ "$arch" = x64 ] && echo x86_64 || echo arm64)
+            for bin in aeo-kvm switch-to-windows switch-to-linux; do
+              f="dist/macos-$arch/$bin"
+              [ "$(lipo -archs "$f")" = "$want" ]
+              codesign -v --strict "$f"
+            done
+          done
+      - name: Smoke test arm64 (loads hidapi, no switching)
+        run: |
+          out=$(perl -e 'alarm 120; exec @ARGV' dist/macos-arm64/aeo-kvm probe 2>&1); echo "$out"
+          grep -q "Opening Logitech HID++ interfaces" <<<"$out"
+          ! grep -q "Failed to initialize hidapi" <<<"$out"
+      - name: Smoke test x64 under Rosetta, when the runner has it
+        run: |
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            out=$(perl -e 'alarm 120; exec @ARGV' arch -x86_64 dist/macos-x64/aeo-kvm probe 2>&1); echo "$out"
+            grep -q "Opening Logitech HID++ interfaces" <<<"$out"
+            ! grep -q "Failed to initialize hidapi" <<<"$out"
+          else
+            echo "::notice::Rosetta is not available on this runner; macos-x64 was verified by architecture and signature only."
+          fi
+      - name: Package
+        run: scripts/package-release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: release/
+          if-no-files-found: error
+
+  windows-smoke:
+    needs: linux-x64-windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-linux-x64-windows
+          path: release
+      - name: Installer starts (prints help; installs nothing)
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem release/aeo-kvm-v*-windows-x64.exe | Select-Object -First 1
+          $out = & $exe.FullName --help 2>&1 | Out-String
+          Write-Output $out
+          if ($LASTEXITCODE -ne 0) { throw "installer exited with $LASTEXITCODE" }
+          if ($out -notmatch "AEO-KVM - Software KVM Switch") { throw "unexpected help output" }
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, linux-x64-windows, linux-arm64, macos, windows-smoke]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches the pyproject.toml version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match pyproject.toml version $version"
+            exit 1
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd release
+          sha256sum aeo-kvm-v*.tar.gz aeo-kvm-v*.exe > SHA256SUMS
+          cat SHA256SUMS
+      - name: Release notes from CHANGELOG.md
+        run: |
+          awk -v v="${GITHUB_REF_NAME#v}" '$0 ~ "^## \\[" v "\\]" {f=1; next} f && /^## \[/ {exit} f' CHANGELOG.md > notes.md
+          test -s notes.md || { echo "::error::CHANGELOG.md has no section for ${GITHUB_REF_NAME#v}"; exit 1; }
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "AEO-KVM $GITHUB_REF_NAME" --notes-file notes.md release/*
